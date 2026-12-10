@@ -1,7 +1,7 @@
 // ==WindhawkMod==
 // @id           windows-11-native-ultrawide-snap-layouts
 // @name         Windows 11 Native Ultrawide Snap Layouts
-// @description  Adds native 4x1 and 3x2 grid layouts to the Windows 11 Snap Layouts
+// @description  Adds native 4x1 and 2+1+2 layouts to the Windows 11 Snap Layouts
 // @version      0.1.0
 // @author       Lazar Krstic
 // @github       https://github.com/krsticlazar
@@ -16,9 +16,9 @@
 //
 // Original work: native SnapLayout.dll hooks, layout cloning through the
 // native vector helper, picker height and Snap Bar handling.
-// Modifications by Lazar Krstic: generic columns x rows grid generation,
-// growing the native zone vector with SnapLayout.dll's own SnapZone helpers
-// (6 zones), multiple custom layouts, duplicate prevention and settings.
+// Modifications by Lazar Krstic: table-driven layout generation, growing the
+// native zone vector with SnapLayout.dll's own SnapZone helpers (5 zones),
+// multiple custom layouts, duplicate prevention and settings.
 
 // ==WindhawkModReadme==
 /*
@@ -27,19 +27,18 @@
 Adds extra grid layouts to the **native** Windows 11 Snap Layouts, aimed at
 ultrawide monitors (for example 3440 x 1440):
 
-| Layout | Zones | Status |
-|--------|-------|--------|
-| 4 x 1  | four equal columns | stable, on by default |
-| 3 x 2  | three columns, two rows | experimental, off by default |
+| Layout    | Zones |
+|-----------|-------|
+| 4 x 1     | four equal columns |
+| 2 + 1 + 2 | left and right columns split into top/bottom halves, full-height middle column (five zones) |
 
 These are real Windows Snap Layouts, not an overlay. They appear in the
 **Snap Bar** (drag a window to the top of the screen), the **maximize button
 flyout** and **Win+Z**. All original layouts stay available.
 
-**3 x 2 limitation:** Windows only accepts snap targets that touch at least
-two edges of the work area. The four corner zones work, but the two middle
-cells touch only one edge: dropping a window there doesn't snap it, and
-hovering one stops the Snap Bar from updating for the rest of that drag.
+Windows only snaps to zones that touch at least two edges of the screen. A
+3 x 2 grid can't work natively because its middle cells touch only one edge;
+2 + 1 + 2 keeps the split side columns and uses a full-height middle column.
 
 Disable the original *Windows 11 Native Four Column Snap Layout* mod before
 enabling this one; both hook the same functions.
@@ -64,11 +63,11 @@ Based on *Windows 11 Native Four Column Snap Layout* by
 - enable4x1: true
   $name: Enable 4 x 1 layout
   $description: Four equal vertical columns
-- enable3x2: false
-  $name: Enable 3 x 2 layout (experimental)
+- enable212: true
+  $name: Enable 2 + 1 + 2 layout
   $description: >-
-    Three columns and two rows. The four corner zones work; Windows does not
-    accept the two middle cells yet (see the readme).
+    Left and right columns split into top and bottom halves, with a
+    full-height middle column (five zones)
 */
 // ==/WindhawkModSettings==
 
@@ -104,17 +103,58 @@ struct RawVector {
     void* end;
 };
 
-struct GridSpec {
-    unsigned int columns, rows;
-    const wchar_t* setting;
+struct ZoneSpec {
+    unsigned int column, row, columnSpan, rowSpan;
+    const wchar_t* name;  // native zone name; unused for 4-zone layouts
 };
 
-// Appended in this order, after all native layouts. 4x1 reuses the four cloned
-// zones; 3x2 is the only grid that grows the zone vector (see kZoneNames).
-constexpr GridSpec kGrids[] = {
-    {4, 1, L"enable4x1"}, {3, 2, L"enable3x2"}};
-static_assert(ARRAYSIZE(kGrids) == 2 && kGrids[0].columns * kGrids[0].rows == 4 &&
-              kGrids[1].columns == 3 && kGrids[1].rows == 2);
+struct LayoutSpec {
+    unsigned int columns, rows;
+    const wchar_t* setting;
+    const ZoneSpec* zones;
+    unsigned int zoneCount;
+};
+
+// Native 2x2, the clone source, in its native zone order.
+constexpr ZoneSpec kQuadZones[] = {
+    {0, 0, 1, 1}, {1, 0, 1, 1}, {0, 1, 1, 1}, {1, 1, 1, 1}};
+constexpr LayoutSpec kQuad = {2, 2, nullptr, kQuadZones, 4};
+
+// 4-zone layouts rewrite the cloned zones in place and keep their names.
+constexpr ZoneSpec k4x1Zones[] = {
+    {0, 0, 1, 1}, {1, 0, 1, 1}, {2, 0, 1, 1}, {3, 0, 1, 1}};
+
+// Windows only snaps to zones that touch at least two work-area edges (a 3x2
+// grid's middle cells are rejected by win32k), hence a full-height middle
+// column. Names are existing native zone names, unique within the layout:
+// they double as accessibility resource keys.
+constexpr ZoneSpec k212Zones[] = {
+    {0, 0, 1, 1, L"TopLeftQuarterZone"},
+    {1, 0, 1, 2, L"CenterThirdZone"},
+    {2, 0, 1, 1, L"TopRightQuarterZone"},
+    {0, 1, 1, 1, L"BottomLeftQuarterZone"},
+    {2, 1, 1, 1, L"BottomRightQuarterZone"}};
+
+// Appended in this order, after all native layouts.
+constexpr LayoutSpec kGrids[] = {
+    {4, 1, L"enable4x1", k4x1Zones, ARRAYSIZE(k4x1Zones)},
+    {3, 2, L"enable212", k212Zones, ARRAYSIZE(k212Zones)}};
+// Every layout must fit the fixed zone buffers, and layouts that rebuild the
+// zone list (zone count != 4) need a name for every zone.
+constexpr bool LayoutsFit() {
+    for (const LayoutSpec& spec : kGrids) {
+        if (spec.zoneCount > kMaxReasonableZoneCount) {
+            return false;
+        }
+        for (unsigned int i = 0; i < spec.zoneCount; i++) {
+            if (spec.zoneCount != 4 && !spec.zones[i].name) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
+static_assert(LayoutsFit());
 std::atomic<bool> g_gridEnabled[ARRAYSIZE(kGrids)];
 
 thread_local bool g_inSnapBarLoad = false;
@@ -171,29 +211,30 @@ RawVector* Zones(const void* layout) {
     return (RawVector*)((const BYTE*)layout + kLayoutZones);
 }
 
-// True if the layout is a columns x rows grid of 1x1 zones, each cell used
-// exactly once.
-bool IsUniformGrid(const void* layout, unsigned int columns,
-                   unsigned int rows) {
+// True if the layout has exactly the spec's grid size and zones (any order).
+bool MatchesSpec(const void* layout, const LayoutSpec& spec) {
     const SIZE_T zoneCount = GetVectorCount(Zones(layout), kSnapZoneSize);
-    if (U32(layout, kLayoutColumns) != columns ||
-        U32(layout, kLayoutRows) != rows || zoneCount != columns * rows ||
-        zoneCount > kMaxReasonableZoneCount) {
+    if (U32(layout, kLayoutColumns) != spec.columns ||
+        U32(layout, kLayoutRows) != spec.rows || zoneCount != spec.zoneCount) {
         return false;
     }
 
     const BYTE* zoneFirst = (const BYTE*)Zones(layout)->first;
-    bool found[kMaxReasonableZoneCount] = {};
+    bool used[kMaxReasonableZoneCount] = {};
     for (SIZE_T i = 0; i < zoneCount; i++) {
         const BYTE* zone = zoneFirst + i * kSnapZoneSize;
-        const unsigned int column = U32(zone, kZoneOriginColumn);
-        const unsigned int row = U32(zone, kZoneOriginRow);
-        if (column >= columns || row >= rows ||
-            U32(zone, kZoneColumnSpan) != 1 || U32(zone, kZoneRowSpan) != 1 ||
-            found[row * columns + column]) {
+        bool found = false;
+        for (unsigned int j = 0; j < spec.zoneCount && !found; j++) {
+            const ZoneSpec& z = spec.zones[j];
+            found = !used[j] && U32(zone, kZoneOriginColumn) == z.column &&
+                    U32(zone, kZoneOriginRow) == z.row &&
+                    U32(zone, kZoneColumnSpan) == z.columnSpan &&
+                    U32(zone, kZoneRowSpan) == z.rowSpan;
+            used[j] = found;
+        }
+        if (!found) {
             return false;
         }
-        found[row * columns + column] = true;
     }
     return true;
 }
@@ -202,12 +243,6 @@ bool CanGrowZones() {
     return SnapZoneCtor_Original && SnapZoneDtor_Original &&
            ZoneAssign_Original;
 }
-
-// Zone names for the 3x2 grid, [row][column]. All are existing native zone
-// names (they double as accessibility resource keys), unique within the layout.
-constexpr const wchar_t* kZoneNames[2][3] = {
-    {L"TopLeftQuarterZone", L"TopZone", L"TopRightQuarterZone"},
-    {L"BottomLeftQuarterZone", L"BottomZone", L"BottomRightQuarterZone"}};
 
 // MSVC x64 std::wstring layout, used only as the read-only name argument of
 // the native SnapZone constructor, which copies it with its own allocator.
@@ -232,55 +267,51 @@ struct MsvcWString {
 };
 static_assert(sizeof(MsvcWString) == 0x20);
 
-// Rewrites the zones of a freshly cloned native 2x2 layout into a
-// columns x rows grid (row-major order).
-bool PatchToGrid(void* layout, const GridSpec& grid) {
-    if (!IsUniformGrid(layout, 2, 2)) {
+// Rewrites the zones of a freshly cloned native 2x2 layout into the spec.
+bool PatchToLayout(void* layout, const LayoutSpec& spec) {
+    if (!MatchesSpec(layout, kQuad)) {
         Wh_Log(L"Cloned layout no longer matches the native 2x2 structure");
         return false;
     }
 
     BYTE* zoneFirst = (BYTE*)Zones(layout)->first;
-    const unsigned int newCount = grid.columns * grid.rows;
 
-    if (newCount != 4) {  // 3x2 only (static_assert on kGrids)
+    if (spec.zoneCount != 4) {
         // Build the new zones in a temporary buffer with the native SnapZone
         // constructor, then let SnapLayout.dll's own vector code (with its
         // allocator) replace the zone list.
-        alignas(8) BYTE temp[sizeof(kZoneNames) / sizeof(kZoneNames[0][0]) *
-                             kSnapZoneSize];
+        alignas(8) BYTE temp[kMaxReasonableZoneCount * kSnapZoneSize];
         const int gridUnitType = (int)U32(zoneFirst, kZoneGridUnitType);
 
-        for (unsigned int i = 0; i < newCount; i++) {
-            const unsigned int column = i % grid.columns;
-            const unsigned int row = i / grid.columns;
-            const MsvcWString name(kZoneNames[row][column]);
-            const unsigned int origin[2] = {column, row};
-            const unsigned int span[2] = {1, 1};
+        for (unsigned int i = 0; i < spec.zoneCount; i++) {
+            const ZoneSpec& z = spec.zones[i];
+            const MsvcWString name(z.name);
+            const unsigned int origin[2] = {z.column, z.row};
+            const unsigned int span[2] = {z.columnSpan, z.rowSpan};
             SnapZoneCtor_Original(temp + i * kSnapZoneSize, &name, origin, span,
                                   gridUnitType);
         }
 
         // The old zone storage (and zoneFirst) is invalid after this call.
-        ZoneAssign_Original(Zones(layout), temp, newCount);
+        ZoneAssign_Original(Zones(layout), temp, spec.zoneCount);
 
-        for (unsigned int i = 0; i < newCount; i++) {
+        for (unsigned int i = 0; i < spec.zoneCount; i++) {
             SnapZoneDtor_Original(temp + i * kSnapZoneSize);
         }
     } else {
         // Same zone count (4x1): rewrite the cloned zones in place.
-        for (unsigned int i = 0; i < newCount; i++) {
+        for (unsigned int i = 0; i < 4; i++) {
             BYTE* zone = zoneFirst + i * kSnapZoneSize;
-            U32(zone, kZoneOriginColumn) = i % grid.columns;
-            U32(zone, kZoneOriginRow) = i / grid.columns;
-            U32(zone, kZoneColumnSpan) = 1;
-            U32(zone, kZoneRowSpan) = 1;
+            U32(zone, kZoneOriginColumn) = spec.zones[i].column;
+            U32(zone, kZoneOriginRow) = spec.zones[i].row;
+            U32(zone, kZoneColumnSpan) = spec.zones[i].columnSpan;
+            U32(zone, kZoneRowSpan) = spec.zones[i].rowSpan;
         }
     }
 
-    U32(layout, kLayoutColumns) = grid.columns;
-    U32(layout, kLayoutRows) = grid.rows;
-    return IsUniformGrid(layout, grid.columns, grid.rows);
+    U32(layout, kLayoutColumns) = spec.columns;
+    U32(layout, kLayoutRows) = spec.rows;
+    return MatchesSpec(layout, spec);
 }
 
 // Appends every enabled custom grid that isn't already in the collection.
@@ -292,9 +323,8 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
 
     SIZE_T added = 0;
     for (SIZE_T g = 0; g < ARRAYSIZE(kGrids); g++) {
-        const GridSpec& grid = kGrids[g];
-        if (!g_gridEnabled[g] ||
-            (grid.columns * grid.rows != 4 && !CanGrowZones())) {
+        const LayoutSpec& grid = kGrids[g];
+        if (!g_gridEnabled[g] || (grid.zoneCount != 4 && !CanGrowZones())) {
             continue;
         }
 
@@ -310,8 +340,8 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
         bool duplicate = false;
         for (SIZE_T i = 0; i < count && !duplicate; i++) {
             const BYTE* candidate = vectorFirst + i * kSnapLayoutSize;
-            duplicate = IsUniformGrid(candidate, grid.columns, grid.rows);
-            if (sourceIndex == count && IsUniformGrid(candidate, 2, 2)) {
+            duplicate = MatchesSpec(candidate, grid);
+            if (sourceIndex == count && MatchesSpec(candidate, kQuad)) {
                 sourceIndex = i;
             }
         }
@@ -338,9 +368,8 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
         // fails, so picker sizing stays correct.
         added++;
 
-        if (!PatchToGrid(newLayout, grid)) {
-            Wh_Log(L"Failed to convert cloned layout to %ux%u", grid.columns,
-                   grid.rows);
+        if (!PatchToLayout(newLayout, grid)) {
+            Wh_Log(L"Failed to convert cloned layout (%s)", grid.setting);
             break;
         }
     }
@@ -447,7 +476,7 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
          &Layouts_Original, Layouts_Hook},
         {{LR"(private: struct SnapLayout & __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::_Emplace_one_at_back<struct SnapLayout const &>(struct SnapLayout const &))"},
          &EmplaceLayout_Original},
-        // Needed only for 3x2; if any is missing, 3x2 is skipped.
+        // Needed only for 2+1+2; if any is missing, 2+1+2 is skipped.
         {{LR"(public: __cdecl SnapZone::SnapZone(class std::basic_string<wchar_t,struct std::char_traits<wchar_t>,class std::allocator<wchar_t> > const &,struct Origin const &,struct Span const &,enum winrt::Windows::UI::Xaml::GridUnitType))"},
          &SnapZoneCtor_Original, nullptr, true},
         {{LR"(public: __cdecl SnapZone::~SnapZone(void))"},
@@ -471,7 +500,7 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
     }
 
     Wh_Log(L"SnapLayout.dll symbols resolved; zone helpers %s",
-           CanGrowZones() ? L"available" : L"missing (3x2 disabled)");
+           CanGrowZones() ? L"available" : L"missing (2+1+2 disabled)");
 
     if (applyHookOperations && !Wh_ApplyHookOperations()) {
         Wh_Log(L"Failed to apply SnapLayout.dll hook operations");

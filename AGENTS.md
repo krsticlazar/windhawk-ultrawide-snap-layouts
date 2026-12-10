@@ -23,8 +23,9 @@ Fork of `ramensoftware/windhawk-mods`. This fork's own work is one Windhawk mod:
      -Wall -Wextra -Wno-unused-parameter -Wno-missing-field-initializers -Wno-cast-function-type-mismatch \
      -Wl,--export-all-symbols -o "$TEMP/uw-test.dll" < "<repo>/mods/windows-11-native-ultrawide-snap-layouts.wh.cpp"
    ```
-3. Install: Windhawk 1.7.3 has no compile/install CLI. With the mod open in the Windhawk editor, copy the source over `C:\ProgramData\Windhawk\EditorWorkspace\mod.wh.cpp` (the editor reloads it), then click **Compile Mod**.
-4. Runtime test in Explorer with disposable windows. Compilation is not proof that it works.
+3. Install: Windhawk 1.7.3 has no compile/install CLI. With the mod open in the Windhawk editor, copy the source over `C:\ProgramData\Windhawk\EditorWorkspace\mod.wh.cpp` (the editor reloads it), then click **Compile Mod** (Ctrl+B in the editor).
+4. Layouts are zone tables (`kGrids` in the mod). Every zone must touch at least two work-area edges, or Windows won't snap to it.
+5. Runtime test in Explorer with disposable windows. Compilation is not proof that it works.
 
 ## Verified internals (SnapLayout.dll 2610.28001.0.0)
 
