@@ -19,7 +19,7 @@ My work on top of the original mod:
 - **Layouts as zone tables.** Each layout is a short list of zones (position, size, name), so several custom layouts live side by side, without duplicates, and each can be turned on or off in the settings.
 - **Testing.** Every zone was checked to the pixel on a 3440 × 1440 monitor ([TEST_REPORT.md](TEST_REPORT.md)).
 
-I also tried 3 × 2 and 4 × 2 grids, even with coding agents (Claude Code and Codex), but couldn't get them to work: Windows only snaps windows to zones that touch at least two screen edges, and the middle cells of those grids touch only one.
+I also tried 3 × 2 and 4 × 2 grids, even with coding agents (Claude Code and Codex), but couldn't get them to work: Windows only snaps windows to zones that touch at least two screen edges, and the middle cells of those grids touch only one. If you manage to build something like that, please get in touch through the social links on [my GitHub profile](https://github.com/krsticlazar).
 
 ## Installation
 
