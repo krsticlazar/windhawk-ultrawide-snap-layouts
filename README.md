@@ -1,32 +1,25 @@
 # Windows 11 Native Ultrawide Snap Layouts
 
-A [Windhawk](https://windhawk.net/) mod that adds extra layouts to the **native** Windows 11 Snap Layouts, aimed at ultrawide monitors such as 3440 × 1440. The new layouts are real Snap Layouts inside the Windows UI, not an overlay or a separate window manager.
+A [Windhawk](https://windhawk.net/) mod that adds extra layouts to the native Windows 11 Snap Layouts, built for ultrawide monitors such as 3440 × 1440. The layouts are real Snap Layouts inside Windows, not an overlay or a separate window manager.
 
 ![Snap Bar with the added layouts](docs/snap-bar.png)
 
-*The Snap Bar on a 3440 × 1440 monitor: the six native layouts, then the added 4 × 1 and 2 + 1 + 2.*
+## What was already there and what I added
 
-| Layout | Zones |
-|--------|-------|
-| 4 × 1 | four equal columns |
-| 2 + 1 + 2 | left and right columns split into top and bottom halves, with a full-height middle column (five zones) |
+| Layout | Zones | Author |
+|--------|-------|--------|
+| Six default layouts | — | Microsoft (Windows 11) |
+| 4 × 1 | four equal columns | [Hoffelhas](https://github.com/Hoffelhas), from the original *Windows 11 Native Four Column Snap Layout* mod |
+| **2 + 1 + 2** | left and right columns split into top and bottom halves, full-height middle column (five zones) | **[krsticlazar](https://github.com/krsticlazar)** |
 
-In the Snap Bar (drag a window to the top of the screen), every zone of both layouts snaps the window to the exact work-area rectangle. The layouts also appear in the maximize-button flyout. All original Windows layouts stay available, and each added layout can be turned off in the mod settings.
+My work on top of the original mod:
 
-## How it works
+- **The 2 + 1 + 2 layout.** All five zones snap windows to the exact screen area from the Snap Bar.
+- **Support for more than four zones.** The original mod could only move the four zones of the native 2 × 2 layout. I rebuild the zone list with Windows' own SnapLayout.dll functions, so the memory stays managed by Windows.
+- **Layouts as zone tables.** Each layout is a short list of zones (position, size, name), so several custom layouts live side by side, without duplicates, and each can be turned on or off in the settings.
+- **Testing.** Every zone was checked to the pixel on a 3440 × 1440 monitor ([TEST_REPORT.md](TEST_REPORT.md)).
 
-The mod runs inside `explorer.exe` and hooks private functions of `SnapLayout.dll`, the component behind the Snap Bar, the maximize-button flyout and Win+Z:
-
-- `SnapModel::Layouts()` returns the native layout list. The mod clones the native 2 × 2 layout with SnapLayout.dll's own `vector::_Emplace_one_at_back` (an allocator-aware deep copy). It then rewrites the clone from a small zone table: grid size, plus position, span and native zone name of each zone.
-- To get more than four zones, the zone list is rebuilt with the native `SnapZone` constructor and `vector<SnapZone>::_Assign_counted_range`. All memory stays owned by SnapLayout.dll's allocator.
-- Picker height and Snap Bar loading are adjusted so the extra cards fit. Layouts that are already present are never added twice.
-- If a symbol or structure check fails, the native layouts are left untouched.
-
-It is lightweight: no extra processes, threads, timers or polling. Work happens only when a picker or the Snap Bar loads its layouts. The compiled mod is about 80 KB.
-
-## Why there is no 3 × 2
-
-Windows only snaps a window to a zone that touches at least two edges of the work area. Every native layout follows this rule. The middle cells of a 3 × 2 grid touch only one edge. An ETW trace showed that the mod and the shell hand Windows the correct rectangle, but the kernel window manager (win32k) stops the drag arrangement for it. A user-mode mod can't change that without moving windows itself, which this project rules out. 2 + 1 + 2 keeps the split side columns and makes the middle column full height, so every zone is valid. Details are in [TEST_REPORT.md](TEST_REPORT.md).
+I also tried 3 × 2 and 4 × 2 grids, even with coding agents (Claude Code and Codex), but couldn't get them to work: Windows only snaps windows to zones that touch at least two screen edges, and the middle cells of those grids touch only one.
 
 ## Installation
 
@@ -41,15 +34,11 @@ To roll back, disable or delete the mod in Windhawk and re-enable the original F
 ## Tested with
 
 - Windows 11 Pro 26H2, build 26300.10248, x64
-- SnapLayout.dll 2610.28001.0.0, twinui.pcshell.dll 10.0.26100.9278
+- SnapLayout.dll 2610.28001.0.0
 - Windhawk 1.7.3
 - 3440 × 1440 at 100 % scaling, alongside a 2560 × 1600 display at 150 %
 
-## Known limitations
-
-- The mod uses undocumented internals. A Windows update can change them, in which case the mod leaves the native layouts unchanged or Windhawk can't load it.
-- Both added layouts reuse the native 2 × 2 layout's title, so screen readers announce their cards as "4 window grid layout". Each zone has a correct description, for example "Center third, 33% width, 100% height".
-- ARM64 is not supported.
+The mod relies on undocumented Windows internals. If a Windows update changes them, it leaves the native layouts unchanged.
 
 ## Credits and license
 

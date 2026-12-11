@@ -10,16 +10,6 @@
 // @architecture x86-64
 // ==/WindhawkMod==
 
-// Derived from "Windows 11 Native Four Column Snap Layout" v1.1 by Hoffelhas
-// (https://github.com/Hoffelhas), MIT license:
-// https://github.com/ramensoftware/windhawk-mods/blob/81d32ee/mods/windows-11-native-four-column-snap-layout.wh.cpp
-//
-// Original work: native SnapLayout.dll hooks, layout cloning through the
-// native vector helper, picker height and Snap Bar handling.
-// Modifications by Lazar Krstic: table-driven layout generation, growing the
-// native zone vector with SnapLayout.dll's own SnapZone helpers (5 zones),
-// multiple custom layouts, duplicate prevention and settings.
-
 // ==WindhawkModReadme==
 /*
 # Windows 11 Native Ultrawide Snap Layouts
@@ -76,13 +66,6 @@ Based on *Windows 11 Native Four Column Snap Layout* by
 #include <atomic>
 
 namespace {
-
-// SnapLayout (0x50): +0x00 std::wstring name, +0x20 columns, +0x24 rows,
-//                    +0x28 std::vector<SnapZone>, +0x40..0x4C native fields.
-// SnapZone   (0x38): +0x00 std::wstring name, +0x20 origin column,
-//                    +0x24 origin row, +0x28 column span, +0x2C row span,
-//                    +0x30 GridUnitType.
-// Verified against SnapLayout.dll 2610.28001.0.0 (constructors disassembled).
 constexpr SIZE_T kSnapLayoutSize = 0x50, kSnapZoneSize = 0x38;
 enum : SIZE_T { kLayoutColumns = 0x20, kLayoutRows = 0x24, kLayoutZones = 0x28 };
 enum : SIZE_T {
@@ -93,8 +76,6 @@ enum : SIZE_T {
 constexpr SIZE_T kMaxReasonableLayoutCount = 32;
 constexpr SIZE_T kMaxReasonableZoneCount = 16;
 
-// One additional visible picker row requires 78 logical units (measured by
-// the original mod; identical at 100% and 150% scaling).
 constexpr int kAdditionalLayoutRowHeight = 78;
 
 struct RawVector {
@@ -105,7 +86,7 @@ struct RawVector {
 
 struct ZoneSpec {
     unsigned int column, row, columnSpan, rowSpan;
-    const wchar_t* name;  // native zone name; unused for 4-zone layouts
+    const wchar_t* name;
 };
 
 struct LayoutSpec {
@@ -115,19 +96,13 @@ struct LayoutSpec {
     unsigned int zoneCount;
 };
 
-// Native 2x2, the clone source, in its native zone order.
 constexpr ZoneSpec kQuadZones[] = {
     {0, 0, 1, 1}, {1, 0, 1, 1}, {0, 1, 1, 1}, {1, 1, 1, 1}};
 constexpr LayoutSpec kQuad = {2, 2, nullptr, kQuadZones, 4};
 
-// 4-zone layouts rewrite the cloned zones in place and keep their names.
 constexpr ZoneSpec k4x1Zones[] = {
     {0, 0, 1, 1}, {1, 0, 1, 1}, {2, 0, 1, 1}, {3, 0, 1, 1}};
 
-// Windows only snaps to zones that touch at least two work-area edges (a 3x2
-// grid's middle cells are rejected by win32k), hence a full-height middle
-// column. Names are existing native zone names, unique within the layout:
-// they double as accessibility resource keys.
 constexpr ZoneSpec k212Zones[] = {
     {0, 0, 1, 1, L"TopLeftQuarterZone"},
     {1, 0, 1, 2, L"CenterThirdZone"},
@@ -135,12 +110,9 @@ constexpr ZoneSpec k212Zones[] = {
     {0, 1, 1, 1, L"BottomLeftQuarterZone"},
     {2, 1, 1, 1, L"BottomRightQuarterZone"}};
 
-// Appended in this order, after all native layouts.
 constexpr LayoutSpec kGrids[] = {
     {4, 1, L"enable4x1", k4x1Zones, ARRAYSIZE(k4x1Zones)},
     {3, 2, L"enable212", k212Zones, ARRAYSIZE(k212Zones)}};
-// Every layout must fit the fixed zone buffers, and layouts that rebuild the
-// zone list (zone count != 4) need a name for every zone.
 constexpr bool LayoutsFit() {
     for (const LayoutSpec& spec : kGrids) {
         if (spec.zoneCount > kMaxReasonableZoneCount) {
@@ -163,25 +135,17 @@ thread_local bool g_snapBarCustomAdded = false;
 thread_local SIZE_T g_flyoutLayoutsBefore = 0;
 thread_local SIZE_T g_flyoutLayoutsAdded = 0;
 
-// The picker exposes its combined LayoutsAndSuggestions collection as
-// IVector<IInspectable>. Since the IVector<IInspectable>::get_Size symbol is
-// generic, remember the exact vector pointer returned by this picker and only
-// accept size queries for that object.
 thread_local void* g_layoutsAndSuggestionsVector = nullptr;
 thread_local int g_layoutsAndSuggestionsCount = -1;
 
 std::atomic<bool> g_snapLayoutHookClaimed{false};
 
-// Native SnapLayout.dll functions.
 RawVector* (*Layouts_Original)(void* thisPtr, RawVector* returnBuffer);
 void* (*EmplaceLayout_Original)(void* vectorThis, const void* sourceLayout);
-// SnapZone::SnapZone(std::wstring const&, Origin const&, Span const&,
-//                    GridUnitType)
 void* (*SnapZoneCtor_Original)(void* thisPtr, const void* name,
                                const unsigned int* origin,
                                const unsigned int* span, int gridUnitType);
 void (*SnapZoneDtor_Original)(void* thisPtr);
-// std::vector<SnapZone>::_Assign_counted_range<SnapZone*>(SnapZone*, size_t)
 void (*ZoneAssign_Original)(void* vectorThis, void* first,
                             unsigned long long count);
 HRESULT (*PickerHeight_Original)(void* thisPtr, int* value);
@@ -191,7 +155,6 @@ void (*SnapBarLoadLayouts_Original)(void* thisPtr, double scale, int options,
                                     bool flag);
 decltype(&LoadLibraryExW) LoadLibraryExW_Original;
 
-// Element count of a native std::vector, or 0 if it looks invalid.
 SIZE_T GetVectorCount(const RawVector* vec, SIZE_T elementSize) {
     const auto first = reinterpret_cast<UINT_PTR>(vec->first);
     const auto last = reinterpret_cast<UINT_PTR>(vec->last);
@@ -211,7 +174,6 @@ RawVector* Zones(const void* layout) {
     return (RawVector*)((const BYTE*)layout + kLayoutZones);
 }
 
-// True if the layout has exactly the spec's grid size and zones (any order).
 bool MatchesSpec(const void* layout, const LayoutSpec& spec) {
     const SIZE_T zoneCount = GetVectorCount(Zones(layout), kSnapZoneSize);
     if (U32(layout, kLayoutColumns) != spec.columns ||
@@ -244,8 +206,6 @@ bool CanGrowZones() {
            ZoneAssign_Original;
 }
 
-// MSVC x64 std::wstring layout, used only as the read-only name argument of
-// the native SnapZone constructor, which copies it with its own allocator.
 struct MsvcWString {
     union {
         wchar_t buffer[8];
@@ -267,7 +227,6 @@ struct MsvcWString {
 };
 static_assert(sizeof(MsvcWString) == 0x20);
 
-// Rewrites the zones of a freshly cloned native 2x2 layout into the spec.
 bool PatchToLayout(void* layout, const LayoutSpec& spec) {
     if (!MatchesSpec(layout, kQuad)) {
         Wh_Log(L"Cloned layout no longer matches the native 2x2 structure");
@@ -277,9 +236,6 @@ bool PatchToLayout(void* layout, const LayoutSpec& spec) {
     BYTE* zoneFirst = (BYTE*)Zones(layout)->first;
 
     if (spec.zoneCount != 4) {
-        // Build the new zones in a temporary buffer with the native SnapZone
-        // constructor, then let SnapLayout.dll's own vector code (with its
-        // allocator) replace the zone list.
         alignas(8) BYTE temp[kMaxReasonableZoneCount * kSnapZoneSize];
         const int gridUnitType = (int)U32(zoneFirst, kZoneGridUnitType);
 
@@ -292,14 +248,12 @@ bool PatchToLayout(void* layout, const LayoutSpec& spec) {
                                   gridUnitType);
         }
 
-        // The old zone storage (and zoneFirst) is invalid after this call.
         ZoneAssign_Original(Zones(layout), temp, spec.zoneCount);
 
         for (unsigned int i = 0; i < spec.zoneCount; i++) {
             SnapZoneDtor_Original(temp + i * kSnapZoneSize);
         }
     } else {
-        // Same zone count (4x1): rewrite the cloned zones in place.
         for (unsigned int i = 0; i < 4; i++) {
             BYTE* zone = zoneFirst + i * kSnapZoneSize;
             U32(zone, kZoneOriginColumn) = spec.zones[i].column;
@@ -314,8 +268,6 @@ bool PatchToLayout(void* layout, const LayoutSpec& spec) {
     return MatchesSpec(layout, spec);
 }
 
-// Appends every enabled custom grid that isn't already in the collection.
-// Returns the number of layouts appended.
 SIZE_T AppendCustomLayouts(RawVector* vec) {
     if (!EmplaceLayout_Original) {
         return 0;
@@ -328,7 +280,6 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
             continue;
         }
 
-        // Re-read after every insertion: the vector may have reallocated.
         const SIZE_T count = GetVectorCount(vec, kSnapLayoutSize);
         if (count == 0 || count > kMaxReasonableLayoutCount) {
             Wh_Log(L"Invalid Snap Layout count: %zu", count);
@@ -353,10 +304,6 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
             break;
         }
 
-        // SnapLayout owns a std::wstring and a nested std::vector<SnapZone>.
-        // Clone it with SnapLayout.dll's own insertion helper so the deep copy
-        // uses the correct allocator. The source pointer is only valid until
-        // insertion; the outer vector may reallocate during the call.
         void* newLayout = EmplaceLayout_Original(
             vec, vectorFirst + sourceIndex * kSnapLayoutSize);
         if (!newLayout || newLayout != (BYTE*)vec->last - kSnapLayoutSize) {
@@ -364,8 +311,6 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
             break;
         }
 
-        // The clone is appended at this point; count it even if patching
-        // fails, so picker sizing stays correct.
         added++;
 
         if (!PatchToLayout(newLayout, grid)) {
@@ -375,10 +320,6 @@ SIZE_T AppendCustomLayouts(RawVector* vec) {
     }
     return added;
 }
-
-// -----------------------------------------------------------------------------
-// Hooks
-// -----------------------------------------------------------------------------
 
 RawVector* Layouts_Hook(void* thisPtr, RawVector* returnBuffer) {
     RawVector* result = Layouts_Original(thisPtr, returnBuffer);
@@ -393,10 +334,6 @@ RawVector* Layouts_Hook(void* thisPtr, RawVector* returnBuffer) {
         return result;
     }
 
-    // Don't clear g_layoutsAndSuggestionsVector here. The picker can retrieve
-    // that interface before SnapModel::Layouts() is called and keep using the
-    // same vector afterward. Reset only the count so stale data from an
-    // earlier flyout can't affect the next height calculation.
     g_layoutsAndSuggestionsCount = -1;
     g_flyoutLayoutsBefore = GetVectorCount(result, kSnapLayoutSize);
     g_flyoutLayoutsAdded = AppendCustomLayouts(result);
@@ -423,9 +360,6 @@ HRESULT InspectableVectorSize_Hook(void* thisPtr, unsigned int* value) {
 HRESULT PickerHeight_Hook(void* thisPtr, int* value) {
     const HRESULT hr = PickerHeight_Original(thisPtr, value);
 
-    // Windows selects the picker arrangement from the native layout count
-    // before the custom cards are appended (verified by the original mod):
-    // 4 native layouts -> 2 items per row, 6 -> 3. Don't guess for others.
     const SIZE_T perRow = g_flyoutLayoutsBefore == 4   ? 2
                           : g_flyoutLayoutsBefore == 6 ? 3
                                                        : 0;
@@ -446,10 +380,6 @@ HRESULT PickerHeight_Hook(void* thisPtr, int* value) {
 
 void SnapBarLoadLayouts_Hook(void* thisPtr, double scale, int options,
                              bool flag) {
-    // SnapModel::Layouts() serves both the flyout and the Snap Bar, and the
-    // Snap Bar can call it more than once per LoadLayouts(). Mark this thread
-    // for the call (restored even on exceptions) so the custom layouts are
-    // appended once and the flyout logic stays off this path.
     struct Restore {
         bool inLoad = g_inSnapBarLoad, added = g_snapBarCustomAdded;
         ~Restore() {
@@ -462,7 +392,6 @@ void SnapBarLoadLayouts_Hook(void* thisPtr, double scale, int options,
     SnapBarLoadLayouts_Original(thisPtr, scale, options, flag);
 }
 
-// Hooks SnapLayout.dll once, if it is loaded.
 bool HookSnapLayoutDll(bool applyHookOperations) {
     HMODULE module = GetModuleHandleW(L"SnapLayout.dll");
     bool expected = false;
@@ -476,7 +405,6 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
          &Layouts_Original, Layouts_Hook},
         {{LR"(private: struct SnapLayout & __cdecl std::vector<struct SnapLayout,class std::allocator<struct SnapLayout> >::_Emplace_one_at_back<struct SnapLayout const &>(struct SnapLayout const &))"},
          &EmplaceLayout_Original},
-        // Needed only for 2+1+2; if any is missing, 2+1+2 is skipped.
         {{LR"(public: __cdecl SnapZone::SnapZone(class std::basic_string<wchar_t,struct std::char_traits<wchar_t>,class std::allocator<wchar_t> > const &,struct Origin const &,struct Span const &,enum winrt::Windows::UI::Xaml::GridUnitType))"},
          &SnapZoneCtor_Original, nullptr, true},
         {{LR"(public: __cdecl SnapZone::~SnapZone(void))"},
@@ -512,8 +440,6 @@ bool HookSnapLayoutDll(bool applyHookOperations) {
 HMODULE WINAPI LoadLibraryExW_Hook(LPCWSTR lpLibFileName, HANDLE hFile,
                                    DWORD dwFlags) {
     HMODULE module = LoadLibraryExW_Original(lpLibFileName, hFile, dwFlags);
-    // Don't depend on the filename passed to LoadLibraryExW; re-check the
-    // actual process module list after a successful library load.
     if (module && !g_snapLayoutHookClaimed) {
         HookSnapLayoutDll(true);
     }
@@ -526,12 +452,10 @@ void LoadSettings() {
     }
 }
 
-}  // namespace
+}
 
 BOOL Wh_ModInit() {
 #if defined(_M_ARM64) || defined(__aarch64__)
-    // Layouts_Hook models the MSVC x64 ABI for a member function returning
-    // std::vector by value; native ARM64 passes the indirect result in x8.
     Wh_Log(L"ARM64 is not supported by this mod");
     return FALSE;
 #endif
@@ -560,7 +484,6 @@ void Wh_ModAfterInit() {
     HookSnapLayoutDll(true);
 }
 
-// Applied the next time a picker or the Snap Bar loads its layouts.
 void Wh_ModSettingsChanged() {
     LoadSettings();
 }
